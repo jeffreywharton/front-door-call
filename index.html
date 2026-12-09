@@ -87,6 +87,7 @@ $('join').onclick = async () => {
   status('Connecting...', 'Allow the microphone if your phone asks.', false);
   const Daily = window.DailyIframe || window.Daily;
   call = Daily.createFrame($('callbox'), {
+    videoSource: false,  // audio only: don't ask for the camera
     showLeaveButton: false, showFullscreenButton: false,
     iframeStyle: { width: '100%', height: '240px', border: '0', borderRadius: '14px' },
   });
