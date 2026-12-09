@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Front door call</title>
+<!--
+  The answerer's call page. Slack's Join call button opens it with the private call's address
+  and a one-time token after the # (browsers never send that part to this server).
+  Unlock and Hang up are sent as messages inside the call. The office Mac's door panel, the only
+  other person in the call, receives them and tells the door program. Nothing here is secret.
+-->
+<style>
+  :root { --bg:#f6f5fb; --card:#fff; --ink:#1c1b29; --muted:#6b6880; --brand:#764abc; --go:#1f8a4c; --stop:#c0392b; --line:#e3e0ee; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14131c; --card:#1f1d2b; --ink:#f1effa; --muted:#a19db8; --line:#2e2b3e; } }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; background:var(--bg); color:var(--ink); font:17px -apple-system, system-ui, sans-serif;
+         display:flex; justify-content:center; padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom); }
+  main { width:100%; max-width:420px; padding:28px 0; display:flex; flex-direction:column; gap:14px; }
+  h1 { font-size:24px; margin:0; }
+  #status { background:var(--card); border-radius:14px; padding:16px; min-height:64px; }
+  #status small { display:block; color:var(--muted); margin-top:4px; font-size:14px; }
+  button { border:0; border-radius:16px; padding:22px 10px; font-size:20px; font-weight:700; color:#fff; width:100%; cursor:pointer; }
+  button:disabled { opacity:.4; }
+  #join { background:var(--brand); }
+  #unlock { background:var(--go); padding:40px 10px; font-size:26px; }
+  #hangup { background:var(--stop); }
+  #mute { background:transparent; color:var(--ink); border:1px solid var(--line); font-weight:600; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .hidden { display:none !important; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--muted); margin-right:8px; }
+  .dot.live { background:var(--go); }
+</style>
+</head>
+<body><main>
+  <h1>Front door</h1>
+  <div id="status">Loading...</div>
+  <button id="join" class="hidden">Join call</button>
+  <div id="controls" class="hidden">
+    <button id="unlock">Unlock door</button>
+    <div class="row" style="margin-top:12px">
+      <button id="mute">Mute</button>
+      <button id="hangup">Hang up</button>
+    </div>
+  </div>
+  <audio id="remote" autoplay playsinline></audio>
+</main>
+<script src="https://unpkg.com/@daily-co/daily-js@0.95.0/dist/daily.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.hash.slice(1));
+const ROOM = params.get('room'), TOKEN = params.get('t');
+let call = null, done = false, muted = false;
+
+function status(text, sub, live) {
+  const s = $('status');
+  s.textContent = '';
+  const line = document.createElement('div');
+  const dot = document.createElement('span');
+  dot.className = 'dot' + (live ? ' live' : '');
+  line.append(dot, text);
+  s.append(line);
+  if (sub) { const sm = document.createElement('small'); sm.textContent = sub; s.append(sm); }
+}
+
+function finish(text) {
+  if (done) return;
+  done = true;
+  $('controls').classList.add('hidden');
+  $('join').classList.add('hidden');
+  status(text || 'The call ended.', 'You can close this page.', false);
+  if (call) call.leave().catch(() => {});
+}
+
+function send(action) {
+  if (!call) return;
+  call.sendAppMessage({ door: action }, '*');
+}
+
+if (!ROOM || !TOKEN) {
+  status('No call here.', 'Open this page from the Join call button in Slack.');
+} else {
+  status('Someone is at the front door.', 'Tap Join call to talk to them.');
+  $('join').classList.remove('hidden');
+}
+
+$('join').onclick = async () => {
+  $('join').disabled = true;
+  status('Connecting...', null, false);
+  const Daily = window.Daily || window.DailyIframe;
+  call = Daily.createCallObject({ videoSource: false });
+  call.on('track-started', e => {
+    if (e.participant && !e.participant.local && e.track.kind === 'audio') {
+      $('remote').srcObject = new MediaStream([e.track]);
+      $('remote').play().catch(() => {});
+    }
+  });
+  call.on('app-message', e => {
+    const d = e.data || {};
+    if (d.door === 'ended') finish(d.text);
+    else if (d.door === 'status') status(d.text, null, true);
+  });
+  call.on('participant-left', e => { if (!e.participant.local) setTimeout(() => finish(), 1500); });
+  call.on('left-meeting', () => finish());
+  call.on('error', e => finish('The call ended (' + (e.errorMsg || 'error') + ').'));
+  try {
+    await call.join({ url: ROOM, token: TOKEN, startVideoOff: true });
+  } catch (err) {
+    // No mic permission still lets you unlock: join listen-only.
+    try { await call.join({ url: ROOM, token: TOKEN, startVideoOff: true, startAudioOff: true }); muted = true; }
+    catch (err2) { return finish('Could not join the call. The buzz may be over. Unlock door in Slack still works.'); }
+  }
+  $('join').classList.add('hidden');
+  $('controls').classList.remove('hidden');
+  $('mute').textContent = muted ? 'Unmute' : 'Mute';
+  status('On the call with the front door', 'The line closes on its own about a minute after you answered.', true);
+};
+
+$('unlock').onclick = () => {
+  $('unlock').disabled = true;
+  $('hangup').disabled = true;
+  send('unlock');
+  status('Unlocking...', 'The call ends once the door is open.', true);
+  setTimeout(() => { if (!done) { $('unlock').disabled = false; $('hangup').disabled = false; status('No answer from the office yet.', 'Tap Unlock door again, or use Unlock door in Slack.', true); } }, 15000);
+};
+
+$('hangup').onclick = () => {
+  $('unlock').disabled = true;
+  $('hangup').disabled = true;
+  send('hangup');
+  status('Hanging up...', null, false);
+  setTimeout(() => finish('You hung up.'), 4000);
+};
+
+$('mute').onclick = () => {
+  muted = !muted;
+  call.setLocalAudio(!muted);
+  $('mute').textContent = muted ? 'Unmute' : 'Mute';
+};
+</script>
+</body></html>
